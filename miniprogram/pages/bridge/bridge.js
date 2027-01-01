@@ -63,6 +63,7 @@ Page({
 
   handleTask(task) {
     if (task.kind === "usage") {
+      // 只有用量查询还走云函数（需要云函数临时凭证签名调管理 API）
       wx.cloud.callFunction({
         name: app.globalData.functionName,
         data: task.payload,
@@ -77,25 +78,7 @@ Page({
       return;
     }
     this.setData({ lastModel: task.model, lastLog: `处理 ${task.id} · ${task.model}` });
-    if (task.kind === "chat-stream") {
-      this.handleStream(task);
-      return;
-    }
-    wx.cloud.callFunction({
-      name: app.globalData.functionName,
-      data: { action: "chat", payload: task.payload },
-      // 环境 ID 显式传入，避免开发者工具默认选到别的环境
-      config: { env: app.globalData.env },
-      success: (res) => {
-        const result = res.result || {};
-        this.postResult(task.id, result);
-        this.setData({ done: this.data.done + 1, lastLog: `完成 ${task.id}` });
-      },
-      fail: (err) => {
-        this.postResult(task.id, { error: err.errMsg || String(err), code: "CALL_FUNCTION_FAILED" });
-        this.setData({ failed: this.data.failed + 1, lastLog: `失败 ${task.id}: ${err.errMsg}` });
-      },
-    });
+    this.handleStream(task);
   },
 
   /** 真流式：小程序直接调用 wx.cloud.extend.AI.streamText，逐块把原始事件回传桥接。 */

@@ -2,7 +2,6 @@
   "name": "aiProxy",
   "version": "1.0.0",
   "main": "index.js",
-  "dependencies": {
-    "wx-server-sdk": "5.0.1-beta.2"
-  }
+  "dependencies": {},
+  "description": "xiaochengxu-bridge 用量查询云函数"
 }

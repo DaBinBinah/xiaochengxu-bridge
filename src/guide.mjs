@@ -4,8 +4,9 @@
  *
  * 这里的接口只监听 127.0.0.1，不写任何登录态，只调用官方 CLI。
  */
-import { join } from "node:path"
+import { dirname, join } from "node:path"
 import { readFile } from "node:fs/promises"
+import { fileURLToPath } from "node:url"
 import {
   applyProjectConfig, deployFunction, devtoolsInstalled, functionInfo, isLoggedIn,
   listEnvs, openProject,
@@ -14,6 +15,7 @@ import { loadState, patchState } from "./state.mjs"
 import { CONNECTED_FRESH_MS } from "./constants.mjs"
 
 const JSON_HEADERS = { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" }
+const PAGE_FILE = join(dirname(dirname(fileURLToPath(import.meta.url))), "page", "index.html")
 
 function json(res, status, body) {
   res.writeHead(status, { ...JSON_HEADERS, "access-control-allow-origin": "*" })
@@ -46,6 +48,21 @@ export function attachGuideRoutes(server, ctx) {
   server.on("request", async (req, res) => {
     const url = new URL(req.url || "/", "http://127.0.0.1")
     const p = url.pathname
+    if (p === "/" && req.method === "GET") {
+      try {
+        const html = await readFile(PAGE_FILE, "utf8")
+        res.writeHead(200, { "content-type": "text/html; charset=utf-8", "cache-control": "no-store" })
+        res.end(html)
+      } catch {
+        res.writeHead(404, { "content-type": "text/plain; charset=utf-8" })
+        res.end("page not found")
+      }
+      return
+    }
+    if (p === "/health" && req.method === "GET") {
+      json(res, 200, { ok: true, service: "xiaochengxu-bridge" })
+      return
+    }
     if (!p.startsWith("/guide/")) return original(req, res)
     try {
       if (p === "/guide/status" && req.method === "GET") return await guideStatus(res, ctx)
@@ -79,6 +96,7 @@ async function guideStatus(res, ctx) {
     appid: state.appid || "",
     env: state.env || "",
     configured: Boolean(state.appid && state.env),
+    deployed: Boolean(state.deployed),
     bridge,
     bridgePort: ctx.bridgePort,
     idePort: ctx.idePort,
@@ -125,6 +143,7 @@ async function guideDeploy(req, res, ctx) {
   }
   if (!r.ok) return json(res, 502, { error: r.error || r.raw.slice(-500) })
   const info = await functionInfo({ env, project: ctx.projectDir, port: ctx.idePort })
+  await patchState({ deployed: Boolean(info.active) })
   json(res, 200, { ok: true, active: info.active })
 }
 

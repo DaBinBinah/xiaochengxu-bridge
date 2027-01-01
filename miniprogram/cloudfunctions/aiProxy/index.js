@@ -1,36 +1,14 @@
 /**
- * xiaochengxu-bridge 云函数代理
+ * xiaochengxu-bridge 云函数（只负责查询成长计划 Token 用量）
  *
- * 关键：必须用 createNewInstance({ env, user: { event, context } }) 创建带
- * 小程序用户身份的实例，才能命中成长计划的免费额度；默认管理员实例不行。
+ * 聊天已经全部由小程序基础库 wx.cloud.extend.AI.streamText 直接完成，
+ * 不再经过云函数。这里只用云函数自带的临时凭证（TC3 签名）调用
+ * DescribeEnvPostpayPackage 读资源包余量，给 Magpie 账号卡片显示。
  */
-const cloud = require("wx-server-sdk");
-
-cloud.init({ env: cloud.DYNAMIC_CURRENT_ENV, timeout: 60000 });
-
-/** 从 SDK 的 rawResponses 里取出 assistant 的 tool_calls / reasoning。 */
-function extractRaw(res) {
-  const out = { toolCalls: null, reasoningContent: "", finishReason: "" };
-  try {
-    const list = Array.isArray(res.rawResponses) ? res.rawResponses : [];
-    for (const item of list) {
-      const choice = item && Array.isArray(item.choices) ? item.choices[0] : null;
-      const msg = choice && choice.message ? choice.message : null;
-      if (!msg) continue;
-      if (Array.isArray(msg.tool_calls) && msg.tool_calls.length) out.toolCalls = msg.tool_calls;
-      if (typeof msg.reasoning_content === "string") out.reasoningContent = msg.reasoning_content;
-      if (typeof choice.finish_reason === "string") out.finishReason = choice.finish_reason;
-    }
-  } catch (e) {
-    // ignore
-  }
-  return out;
-}
-
+const crypto = require("crypto");
 
 /** 用云函数自身的临时凭证（TC3 签名）查询成长计划 AI 资源包用量。 */
 async function readPlanUsage(env) {
-  const crypto = require("crypto");
   const secretId = process.env.TENCENTCLOUD_SECRETID;
   const secretKey = process.env.TENCENTCLOUD_SECRETKEY;
   const token = process.env.TENCENTCLOUD_SESSIONTOKEN;
@@ -85,41 +63,12 @@ async function readPlanUsage(env) {
   };
 }
 
-exports.main = async (event, context) => {
+exports.main = async (event) => {
   try {
     if (event && event.action === "usage") {
       return await readPlanUsage(event.env || process.env.TCB_ENV || "");
     }
-    const payload = event && event.payload ? event.payload : {};
-    const model = payload.model || "hy4-flash";
-    const messages = Array.isArray(payload.messages) ? payload.messages : [];
-
-    if (!messages.length) return { error: "empty messages", code: "INVALID_REQUEST" };
-
-    const userCloud = cloud.createNewInstance({
-      env: cloud.DYNAMIC_CURRENT_ENV,
-      user: { event, context },
-    });
-    const aiModel = userCloud.ai().createModel("cloudbase");
-    const res = await aiModel.generateText({
-      model,
-      messages,
-      ...(typeof payload.temperature === "number" ? { temperature: payload.temperature } : {}),
-      ...(typeof payload.top_p === "number" ? { top_p: payload.top_p } : {}),
-      ...(typeof payload.max_tokens === "number" ? { max_tokens: payload.max_tokens } : {}),
-      ...(Array.isArray(payload.tools) ? { tools: payload.tools } : {}),
-      ...(payload.tool_choice != null ? { tool_choice: payload.tool_choice } : {}),
-      ...(payload.thinking !== undefined ? { thinking: payload.thinking } : {}),
-    });
-
-    const raw = extractRaw(res);
-    return {
-      text: typeof res.text === "string" ? res.text : (res.content || ""),
-      usage: res.usage || undefined,
-      ...(raw.toolCalls ? { toolCalls: raw.toolCalls } : {}),
-      ...(raw.reasoningContent ? { reasoningContent: raw.reasoningContent } : {}),
-      ...(raw.finishReason ? { finishReason: raw.finishReason } : {}),
-    };
+    return { error: "aiProxy 现在只处理用量查询（action: usage）；聊天走小程序 streamText", code: "INVALID_REQUEST" };
   } catch (err) {
     return {
       error: err && (err.message || err.errMsg) ? (err.message || err.errMsg) : String(err),

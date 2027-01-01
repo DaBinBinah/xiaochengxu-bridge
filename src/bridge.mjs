@@ -1,11 +1,12 @@
 /**
- * xiaochengxu-bridge 桥接核心（零依赖）。
+ * xiaochengxu-bridge 桥接核心（零依赖，仅支持流式对话）。
  *
- * 对外：OpenAI Chat Completions 兼容（/v1/chat/completions、/v1/models）
- * 对内：小程序主动轮询 /bridge/poll 取任务，POST /bridge/result 回传结果
+ * 对外：OpenAI Chat Completions 兼容（/v1/chat/completions，必须 stream: true）
+ * 对内：小程序主动轮询 /bridge/poll 取任务；流式对话用 POST /bridge/chunk 逐块回传，
+ *      用量查询用 POST /bridge/result 回传。
  *
- * 身份链路：小程序 wx.cloud.callFunction → 云函数带 user:{event,context}
- *          → 真实小程序用户身份调用 CloudBase AI，消耗成长计划免费额度。
+ * 身份链路：流式对话由小程序基础库 wx.cloud.extend.AI.streamText 直接调用
+ *          （真实小程序用户身份，消耗成长计划免费额度）；用量查询经云函数 aiProxy。
  */
 import http from "node:http"
 import { ALLOWED_MODELS, CONNECTED_FRESH_MS, DEFAULT_MAX_INPUT_TOKENS, DEFAULT_REQUEST_TIMEOUT_MS } from "./constants.mjs"
@@ -55,81 +56,6 @@ export function estimateInputTokens(body) {
   return Math.ceil(tokens)
 }
 
-/** 把云函数返回的 toolCalls 转成 OpenAI 形状。 */
-function normalizeToolCalls(raw) {
-  if (!Array.isArray(raw)) return []
-  const out = []
-  raw.forEach((call, index) => {
-    const fn = call?.function ?? call
-    const name = typeof fn?.name === "string" ? fn.name : ""
-    if (!name) return
-    let args = fn?.arguments
-    if (typeof args !== "string") args = JSON.stringify(args ?? {})
-    out.push({
-      id: typeof call?.id === "string" && call.id ? call.id : `call_${Date.now().toString(36)}${index}`,
-      type: "function",
-      function: { name, arguments: args },
-    })
-  })
-  return out
-}
-
-/** 把云函数返回转成 OpenAI Chat Completions 结构。 */
-export function toCompletion(result, model, stream) {
-  const text = typeof result?.text === "string" ? result.text : ""
-  const content = text || (typeof result?.content === "string" ? result.content : "")
-  const usage = result?.usage && typeof result.usage === "object" ? result.usage : undefined
-  const toolCalls = normalizeToolCalls(result?.toolCalls)
-  const reasoning = typeof result?.reasoningContent === "string" ? result.reasoningContent : ""
-  const finishReason = toolCalls.length > 0 ? "tool_calls" : (result?.finishReason || "stop")
-  const base = {
-    id: result?.id || `chatcmpl-${Date.now().toString(36)}`,
-    object: stream ? "chat.completion.chunk" : "chat.completion",
-    created: Math.floor(Date.now() / 1000),
-    model,
-  }
-  if (!stream) {
-    const message = { role: "assistant", content: toolCalls.length > 0 ? (content || null) : content }
-    if (toolCalls.length > 0) message.tool_calls = toolCalls
-    if (reasoning) message.reasoning_content = reasoning
-    return {
-      ...base,
-      object: "chat.completion",
-      choices: [{ index: 0, message, finish_reason: finishReason }],
-      ...(usage ? { usage } : {}),
-    }
-  }
-  return { base, content, usage, toolCalls, reasoning, finishReason }
-}
-
-export function writeSse(res, completion) {
-  const { base, content, usage, toolCalls = [], reasoning = "", finishReason = "stop" } = completion
-  res.writeHead(200, {
-    "content-type": "text/event-stream; charset=utf-8",
-    "cache-control": "no-cache",
-    "x-accel-buffering": "no",
-  })
-  const frame = (delta, finish = null, extra = {}) => {
-    res.write(`data: ${JSON.stringify({
-      id: base.id,
-      object: "chat.completion.chunk",
-      created: base.created,
-      model: base.model,
-      choices: [{ index: 0, delta, finish_reason: finish }],
-      ...extra,
-    })}\n\n`)
-  }
-  frame({ role: "assistant", content: "" })
-  if (reasoning) {
-    for (let i = 0; i < reasoning.length; i += 200) frame({ reasoning_content: reasoning.slice(i, i + 200) })
-  }
-  for (let i = 0; i < content.length; i += 200) frame({ content: content.slice(i, i + 200) })
-  toolCalls.forEach((call, index) => frame({ tool_calls: [{ index, ...call }] }, null))
-  frame({}, finishReason, usage ? { usage } : {})
-  res.write("data: [DONE]\n\n")
-  res.end()
-}
-
 export function createBridge(cfg = {}) {
   const options = {
     port: cfg.port ?? 17890,
@@ -174,8 +100,9 @@ export function createBridge(cfg = {}) {
     })
   }
 
-  const makeTask = (body, model, rawModel) => ({
+  const makeTask = (body, model) => ({
     id: `t${++seq}_${Date.now().toString(36)}`,
+    kind: "chat-stream",
     createdAt: Date.now(),
     model,
     payload: {
@@ -191,8 +118,6 @@ export function createBridge(cfg = {}) {
         ? { thinking: body.thinking }
         : (model === "hy4-flash" || model === "hy4") ? { thinking: { type: "disabled" } } : {}),
     },
-    rawModel,
-    stream: body.stream === true,
   })
 
   const failTask = (id, status, message, code) => {
@@ -202,8 +127,26 @@ export function createBridge(cfg = {}) {
     clearTimeout(task.timer)
     if (task.closed) return
     task.closed = true
-    if (task.stream && task.res.headersSent) task.res.end()
+    if (task.res.headersSent) task.res.end()
     else sendJson(task.res, status, err(status, message, code))
+  }
+
+  /** 收尾：写入结束帧与 [DONE]，然后结束响应。 */
+  const finishStream = (task, finishReason = "stop") => {
+    const res = task.res
+    if (!task.doneSent) {
+      if (!task.finishForwarded) {
+        res.write(`data: ${JSON.stringify({
+          id: task.sseId, object: "chat.completion.chunk", created: task.created,
+          model: task.rawModel,
+          choices: [{ index: 0, delta: {}, finish_reason: task.finishReason || finishReason }],
+          ...(task.usage ? { usage: task.usage } : {}),
+        })}\n\n`)
+      }
+      res.write("data: [DONE]\n\n")
+      task.doneSent = true
+    }
+    res.end()
   }
 
   const completeTask = (id, result) => {
@@ -222,34 +165,26 @@ export function createBridge(cfg = {}) {
     if (result?.error) {
       const msg = typeof result.error === "string" ? result.error : JSON.stringify(result.error)
       const code = result.code || "UPSTREAM_ERROR"
-      sendJson(task.res, 502, err(502, `CloudBase via Mini Program: ${msg}`, code))
-      return
-    }
-    if (task.stream && task.headersSent) {
-      // 真流式：分片已逐个写出，这里只补收尾帧
-      const res = task.res
-      if (!task.doneSent) {
-        res.write(`data: ${JSON.stringify({
-          id: task.sseId, object: "chat.completion.chunk", created: task.created,
-          model: task.rawModel,
-          choices: [{ index: 0, delta: {}, finish_reason: result?.finishReason || "stop" }],
-          ...(task.usage ? { usage: task.usage } : {}),
+      if (task.res.headersSent) {
+        task.res.write(`data: ${JSON.stringify({
+          id: task.sseId, object: "chat.completion.chunk", created: task.created, model: task.rawModel,
+          choices: [{ index: 0, delta: {}, finish_reason: "error" }],
+          error: { message: `CloudBase via Mini Program: ${msg}`, code },
         })}\n\n`)
-        res.write("data: [DONE]\n\n")
-        task.doneSent = true
+        task.res.write("data: [DONE]\n\n")
+        task.res.end()
+      } else {
+        sendJson(task.res, 502, err(502, `CloudBase via Mini Program: ${msg}`, code))
       }
-      res.end()
       return
     }
-    const completion = toCompletion(result, task.rawModel, task.stream)
-    if (task.stream) writeSse(task.res, completion)
-    else sendJson(task.res, 200, completion)
+    finishStream(task, result?.finishReason || "stop")
   }
 
-  /** 真流式：小程序把 streamText 的原始事件逐个转发过来，这里原样改写成 OpenAI SSE。 */
+  /** 真流式：小程序把 streamText 的原始事件逐个转发过来，这里改写成 OpenAI SSE。 */
   const streamChunk = (id, data) => {
     const task = pending.get(id)
-    if (!task || !task.stream || task.closed) return false
+    if (!task || task.closed) return false
     const res = task.res
     if (!task.headersSent) {
       res.writeHead(200, {
@@ -266,18 +201,7 @@ export function createBridge(cfg = {}) {
       })}\n\n`)
     }
     if (data === "[DONE]") {
-      if (!task.doneSent) {
-        if (!task.finishForwarded) {
-          res.write(`data: ${JSON.stringify({
-            id: task.sseId, object: "chat.completion.chunk", created: task.created,
-            model: task.rawModel,
-            choices: [{ index: 0, delta: {}, finish_reason: task.finishReason || "stop" }],
-            ...(task.usage ? { usage: task.usage } : {}),
-          })}\n\n`)
-        }
-        res.write("data: [DONE]\n\n")
-        task.doneSent = true
-      }
+      finishStream(task)
       return true
     }
     let parsed
@@ -335,13 +259,13 @@ export function createBridge(cfg = {}) {
         try { body = JSON.parse(raw || "{}") } catch {}
         const task = taskQueue.shift()
         sendJson(res, 200, task
-          ? { task: { id: task.id, kind: task.kind || (task.stream ? "chat-stream" : "chat"), model: task.model, payload: task.payload }, ack: body.ack ?? true }
+          ? { task: { id: task.id, kind: task.kind, model: task.model, payload: task.payload }, ack: body.ack ?? true }
           : { task: null })
         return
       }
       if (req.method === "GET") {
         const task = taskQueue.shift()
-        sendJson(res, 200, task ? { task: { id: task.id, kind: task.kind || (task.stream ? "chat-stream" : "chat"), model: task.model, payload: task.payload } } : { task: null })
+        sendJson(res, 200, task ? { task: { id: task.id, kind: task.kind, model: task.model, payload: task.payload } } : { task: null })
         return
       }
     }
@@ -406,6 +330,10 @@ export function createBridge(cfg = {}) {
         sendJson(res, 400, err(400, "Need `model` and `messages`"))
         return
       }
+      if (body.stream !== true) {
+        sendJson(res, 400, err(400, "xiaochengxu-bridge only supports streaming chat: send `stream: true`.", "STREAM_REQUIRED"))
+        return
+      }
       if (!options.allowedModels.includes(model)) {
         sendJson(res, 403, err(403, `Model ${model} is not in the growth-plan free list (${options.allowedModels.join(", ")})`, "MODEL_NOT_ALLOWED"))
         return
@@ -421,7 +349,7 @@ export function createBridge(cfg = {}) {
       }
 
       const rawModel = typeof body.model === "string" ? body.model : model
-      const task = makeTask(body, model, rawModel)
+      const task = makeTask(body, model)
       let settled = false
       const timer = setTimeout(() => {
         if (settled) return
@@ -434,7 +362,9 @@ export function createBridge(cfg = {}) {
       task.closed = false
       task.headersSent = false
       task.doneSent = false
+      task.finishForwarded = false
       task.usage = null
+      task.rawModel = rawModel
       pending.set(task.id, task)
       taskQueue.push(task)
       req.on("close", () => {

@@ -53,7 +53,7 @@
     <h2><span class="dot" id="d-deploy"></span>3. 部署云函数 aiProxy</h2>
     <button id="btn-deploy">一键部署到云端</button>
     <div id="m-deploy" class="msg"></div>
-    <div class="hint">部署后云函数以「本次调用的小程序用户身份」调用大模型，才会消耗成长计划免费额度。</div>
+    <div class="hint">云函数现在只负责查询成长计划 Token 用量；流式对话由小程序基础库直接调用，不经过云函数。</div>
   </div>
 
   <div class="card">
@@ -71,9 +71,9 @@ function setDot(id, ok, err) { const el = $(id); el.className = "dot " + (ok ? "
 
 async function findBase() {
   const candidates = []
-  try { const s = window.magpie?.service; if (s) candidates.push(new URL(s, location.href).href) } catch {}
+  // 页面本身由本地服务提供时，同源即可；否则退回 127.0.0.1:17890
+  try { candidates.push(new URL("/", location.href).href) } catch {}
   candidates.push("http://127.0.0.1:17890/")
-  candidates.push("_magpie/service/")
   for (const c of candidates) {
     try {
       const url = c.endsWith("/") ? c : c + "/"
@@ -98,9 +98,10 @@ async function refresh() {
   setDot("d-config", s.configured, false)
   if (!$("appid").value) $("appid").value = s.appid || ""
   if (!$("env").value) $("env").value = s.env || ""
-  setDot("d-deploy", s.configured, false)
+  setDot("d-deploy", s.deployed, false)
+  if (s.deployed) setMsg("m-deploy", "云函数 aiProxy 已部署（只用于用量查询）。", "ok")
   setDot("d-bridge", s.bridge?.connected, false)
-  setMsg("m-bridge", s.bridge?.connected ? "已连接，小程序正在轮询" : "等待小程序连接…", s.bridge?.connected ? "ok" : "")
+  setMsg("m-bridge", s.bridge?.connected ? "已连接，小程序正在轮询（流式对话已就绪）" : "等待小程序连接…", s.bridge?.connected ? "ok" : "")
 }
 
 $("btn-login").onclick = async () => { await refresh(); }
