@@ -59,11 +59,11 @@ curl -s http://127.0.0.1:17890/guide/status
 
 | 模型 ID | 上下文（声明值） | 图片 | 工具调用 | 说明 |
 | --- | --- | --- | --- | --- |
-| `xiaochengxu/hy4-flash` | 50000 | ✅ | ✅ | 混元轻量，默认关思考 |
-| `xiaochengxu/hy4` | 50000 | ✅ | ✅ | 混元正式版，默认关思考 |
-| `xiaochengxu/deepseek-v4.1-flash-1214` | 50000 | ✅ | ✅ | DeepSeek 指令模型 |
+| `xiaochengxu/hy4-flash` | 128000 | ✅ | ✅ | 混元轻量，默认关思考 |
+| `xiaochengxu/hy4` | 128000 | ✅ | ✅ | 混元正式版，默认关思考 |
+| `xiaochengxu/deepseek-v4.1-flash-1214` | 128000 | ✅ | ✅ | DeepSeek 指令模型 |
 
-说明：模型本身窗口是 1M，但成长计划对免费调用有**单次输入 ≤ 50k token** 的风控线，插件把 `limit.context` 声明为 50000 让客户端提前压缩上下文；本地再用 token 粗估做硬保护，超过 `max_input_tokens`（默认 45000）直接 413 拒绝，不发上游。
+说明：模型本身窗口是 1M。**二期**成长计划（2026-07-01 ~ 2026-12-31）文档没有写 50k 单次输入限制，插件默认把 `limit.context` 声明为 128000、本地硬上限 120000（留余量给 token 估算误差）；**三期**（2027-01-01 起）官方写明「生文模型单次输入不能超过 50k」，三期用户请用环境变量 `XIAOCHENGXU_MAX_INPUT_TOKENS=45000` 调小，或把上下文声明理解为 50k。
 
 ## 选项
 
@@ -71,7 +71,7 @@ curl -s http://127.0.0.1:17890/guide/status
 | --- | --- | --- |
 | `port` | `17890` | 本地桥接端口（小程序轮询这个端口） |
 | `ide_port` | `9420` | 微信开发者工具自动化端口 |
-| `max_input_tokens` | `45000` | 输入 token 粗估上限，留 5k 余量给 50k 风控线 |
+| `max_input_tokens` | `120000` | 输入 token 粗估上限（二期默认）；三期可设 `45000` |
 
 ## 用量卡片（成长计划 Token）
 
@@ -98,8 +98,8 @@ curl -s http://127.0.0.1:17890/guide/status
 | 现象 | 原因与处理 |
 | --- | --- |
 | `503 BRIDGE_OFFLINE` | 小程序没在跑：打开微信开发者工具并运行小程序模板（引导页第 4 步），等状态显示「已连接」 |
-| `413 INPUT_TOO_LARGE` | 输入超过 45000 估算 token：压缩历史或开新会话；可在选项里调 `max_input_tokens` |
-| `403 MODEL_NOT_ALLOWED` | 不是三期免费模型；只支持上表三个 |
+| `413 INPUT_TOO_LARGE` | 输入超过 120000 估算 token（二期默认）：压缩历史或开新会话；可用 `XIAOCHENGXU_MAX_INPUT_TOKENS` 调整 |
+| `403 MODEL_NOT_ALLOWED` | 不是成长计划免费模型；只支持上表三个 |
 | 小程序页面显示未连接 | 开发者工具里打开的是模板项目吗？确认 `app.js` 里 `bridgeUrl` 与插件 `port` 一致 |
 | 登录失败「微信开发者工具还没有登录」 | 先打开微信开发者工具用微信扫码登录，再回 Magpie 点登录 |
 | 云函数部署报 `Updating` | 云端正在更新，等十几秒重试（插件会自动重试一次） |

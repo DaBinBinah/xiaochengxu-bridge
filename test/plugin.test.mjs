@@ -28,7 +28,7 @@ test("allowed models are the three growth-plan free models", () => {
   assert.deepEqual(ALLOWED_MODELS, ["hy4-flash", "hy4", "deepseek-v4.1-flash-1214"])
   for (const id of ALLOWED_MODELS) {
     const s = staticModel(id)
-    assert.equal(s.limit.context, 50000)
+    assert.equal(s.limit.context, 128000)
     assert.equal(s.tool_call, true)
     const r = runtimeModel(id)
     assert.equal(r.id, id)
@@ -44,6 +44,21 @@ test("normalizeModel strips provider prefixes", () => {
   assert.equal(normalizeModel("cloudbase/hy4"), "hy4")
   assert.equal(normalizeModel("deepseek-v4.1-flash-1214"), "deepseek-v4.1-flash-1214")
   assert.equal(normalizeModel("meiyu-ai/hy4-flash"), "hy4-flash")
+})
+
+test("maxInputTokens can be overridden per bridge config", async () => {
+  const bridge = createBridge({ port: 0, maxInputTokens: 50000 })
+  await new Promise((r) => bridge.server.listen(0, "127.0.0.1", r))
+  const base = `http://127.0.0.1:${bridge.server.address().port}`
+  try {
+    const r = await fetch(`${base}/v1/chat/completions`, {
+      method: "POST", headers: { "content-type": "application/json" },
+      body: JSON.stringify({ model: "hy4-flash", messages: [{ role: "user", content: "中".repeat(52000) }], stream: true }),
+    })
+    assert.equal(r.status, 413)
+  } finally {
+    await new Promise((r) => bridge.server.close(r))
+  }
 })
 
 test("estimateInputTokens: CJK ≈ 1 token/char, English ≈ 0.25 token/char", () => {
@@ -164,7 +179,7 @@ test("bridge: rejects disallowed model, oversized input, offline", async () => {
 
     const r2 = await fetch(`${base}/v1/chat/completions`, {
       method: "POST", headers: { "content-type": "application/json" },
-      body: JSON.stringify({ model: "hy4-flash", messages: [{ role: "user", content: "中".repeat(46000) }], stream: true }),
+      body: JSON.stringify({ model: "hy4-flash", messages: [{ role: "user", content: "中".repeat(130000) }], stream: true }),
     })
     assert.equal(r2.status, 413)
 

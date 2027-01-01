@@ -36,7 +36,7 @@
 | 💬 三个免费模型 | `hy4-flash`、`hy4`、`deepseek-v4.1-flash-1214` |
 | 📊 Token 用量卡片 | 账号卡片显示「成长计划 Token」百分比与「已用 / 剩余 / 总量」（需部署云函数 `aiProxy`） |
 | 🖥 图形化引导 | Magpie 插件页面里四步完成：检测开发者工具 → 填 AppID/环境 → 一键部署云函数 → 打开小程序 |
-| 🛡 输入保护 | 本地按 token 粗估输入量，超 45000 直接拒绝，留余量避开官方 50k 单次输入风控线 |
+| 🛡 输入保护 | 本地按 token 粗估输入量，超 120000（二期默认）直接拒绝；三期可用 `XIAOCHENGXU_MAX_INPUT_TOKENS=45000` 调小 |
 | 🧠 默认关思考 | 混元模型默认关闭深度思考，避免小 `max_tokens` 时输出空正文，也更快更省 |
 | 📦 零运行时依赖 | 插件本体无 npm 依赖，安装快、体积小 |
 
@@ -148,11 +148,11 @@ magpie plugin login xiaochengxu
 
 | 模型 ID | 声明上下文 | 声明输出 | 图片 | 工具调用 | 说明 |
 | --- | --- | --- | --- | --- | --- |
-| `xiaochengxu/hy4-flash` | 50000 | 16384 | ✅ | ✅ | 默认关思考 |
-| `xiaochengxu/hy4` | 50000 | 16384 | ✅ | ✅ | 默认关思考 |
-| `xiaochengxu/deepseek-v4.1-flash-1214` | 50000 | 16384 | ✅ | ✅ | — |
+| `xiaochengxu/hy4-flash` | 128000 | 16384 | ✅ | ✅ | 默认关思考 |
+| `xiaochengxu/hy4` | 128000 | 16384 | ✅ | ✅ | 默认关思考 |
+| `xiaochengxu/deepseek-v4.1-flash-1214` | 128000 | 16384 | ✅ | ✅ | — |
 
-> 模型本身窗口是 1M，但成长计划对免费调用有**单次输入 ≤ 50k token** 的风控线；插件把 `limit.context` 声明为 50000 让客户端提前压缩上下文，本地再用 token 粗估做硬保护（默认 45000，超了返回 `413 INPUT_TOO_LARGE`）。
+> 模型本身窗口是 1M。**二期**成长计划（2026-07-01 ~ 2026-12-31）文档没有写 50k 单次输入限制，插件默认把 `limit.context` 声明为 128000、本地硬上限 120000（留余量给 token 估算误差）；**三期**（2027-01-01 起）官方写明「生文模型单次输入不能超过 50k」，三期用户请用环境变量 `XIAOCHENGXU_MAX_INPUT_TOKENS=45000` 调小。
 
 ### 输入 token 估算规则
 
@@ -179,7 +179,7 @@ magpie plugin login xiaochengxu
 | --- | --- | --- |
 | `port` | `17890` | 本地桥接端口（小程序轮询这个端口） |
 | `ide_port` | `9420` | 微信开发者工具自动化端口 |
-| `max_input_tokens` | `45000` | 输入 token 粗估上限 |
+| `max_input_tokens` | `120000` | 输入 token 粗估上限（二期默认）；三期可设 `45000` |
 
 ---
 
@@ -205,7 +205,7 @@ magpie plugin login xiaochengxu
 | --- | --- |
 | `503 BRIDGE_OFFLINE` | 小程序没在跑：打开微信开发者工具并运行小程序模板（引导页第 4 步），等状态显示「已连接」 |
 | `413 INPUT_TOO_LARGE` | 输入超过 45000 估算 token：压缩历史或开新会话；可调 `max_input_tokens` |
-| `403 MODEL_NOT_ALLOWED` | 不是三期免费模型；只支持上表三个 |
+| `403 MODEL_NOT_ALLOWED` | 不是成长计划免费模型；只支持上表三个 |
 | `400 STREAM_REQUIRED` | 客户端没开流式：在请求里加 `stream: true` |
 | 小程序页面显示未连接 | 确认开发者工具里打开的是模板项目，且 `app.js` 里 `bridgeUrl` 与插件 `port` 一致 |
 | 登录失败「微信开发者工具还没有登录」 | 先打开微信开发者工具用微信扫码登录，再回 Magpie 点登录 |

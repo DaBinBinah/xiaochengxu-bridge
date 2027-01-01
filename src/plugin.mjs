@@ -12,7 +12,7 @@ import { fileURLToPath } from "node:url"
 import { dirname, join } from "node:path"
 import { createBridge } from "./bridge.mjs"
 import {
-  ALLOWED_MODELS, CHAT_NPM, DEFAULT_IDE_PORT, DEFAULT_PORT, PLUGIN_VERSION,
+  ALLOWED_MODELS, CHAT_NPM, DEFAULT_IDE_PORT, DEFAULT_MAX_INPUT_TOKENS, DEFAULT_PORT, PLUGIN_VERSION,
   PROVIDER_ID, PROVIDER_NAME, runtimeModel, staticModel,
 } from "./constants.mjs"
 import { attachGuideRoutes } from "./guide.mjs"
@@ -62,6 +62,13 @@ export const WmpBridgePlugin = async (input = {}, options = {}) => {
     const port = Number(readOption("ide_port", DEFAULT_IDE_PORT))
     return Number.isInteger(port) && port > 0 && port < 65536 ? port : DEFAULT_IDE_PORT
   }
+  /** 输入 token 粗估上限：优先插件选项 / 环境变量 XIAOCHENGXU_MAX_INPUT_TOKENS，否则默认 120000。 */
+  const readMaxInputTokens = () => {
+    const raw = readOption("max_input_tokens", undefined)
+    const env = typeof process !== "undefined" ? process.env?.XIAOCHENGXU_MAX_INPUT_TOKENS : undefined
+    const n = Number(raw ?? (env !== undefined ? env : NaN))
+    return Number.isFinite(n) && n >= 1000 && n <= 1_000_000 ? Math.floor(n) : DEFAULT_MAX_INPUT_TOKENS
+  }
 
   const projectDir = ensureProject()
   let bridge = null
@@ -76,7 +83,7 @@ export const WmpBridgePlugin = async (input = {}, options = {}) => {
       bridge = null
       started = null
     }
-    bridge = createBridge({ port })
+    bridge = createBridge({ port, maxInputTokens: readMaxInputTokens() })
     attachGuideRoutes(bridge.server, {
       projectDir,
       bridgePort: port,

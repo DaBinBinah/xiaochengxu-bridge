@@ -1,7 +1,7 @@
 // 常量与模型目录：xiaochengxu-bridge 的唯一事实来源。
 export const PROVIDER_ID = "xiaochengxu"
 export const PROVIDER_NAME = "Xiaochengxu Bridge"
-export const PLUGIN_VERSION = "0.1.4"
+export const PLUGIN_VERSION = "0.1.5"
 export const SERVICE = "xiaochengxu-bridge"
 
 /** 本地桥接服务端口（小程序轮询这个端口）。 */
@@ -15,10 +15,14 @@ export const CHAT_NPM = "@ai-sdk/openai-compatible"
 export const ALLOWED_MODELS = ["hy4-flash", "hy4", "deepseek-v4.1-flash-1214"]
 
 /**
- * 免费额度单次输入不能超过 50k token（平台风控）。
- * 本地默认留 5k 余量，到 45000 就拒绝，避免触发风控。
+ * 输入预算：
+ *  - 二期成长计划（2026-07-01 ~ 2026-12-31）文档未写 50k 单次输入限制，模型窗口 1M；
+ *  - 三期（2027-01-01 起）官方写明「生文模型单次输入不能超过 50k」。
+ * 默认按二期给 128k 声明上下文、120k 作为本地硬上限（留余量给 token 估算误差）。
+ * 需要更保守（如三期）可用环境变量 XIAOCHENGXU_MAX_INPUT_TOKENS 调小。
  */
-export const DEFAULT_MAX_INPUT_TOKENS = 45000
+export const DECLARED_CONTEXT = 128000
+export const DEFAULT_MAX_INPUT_TOKENS = 120000
 
 /** 一次请求最长等待小程序回传的时间。 */
 export const DEFAULT_REQUEST_TIMEOUT_MS = 180000
@@ -28,28 +32,28 @@ export const CONNECTED_FRESH_MS = 30000
 
 /**
  * 模型目录。
- *  - context 声明为 50000：这是免费通道实际可用的输入预算（官方模型窗口 1M，
- *    但成长计划风控卡 50k 输入），让客户端提前压缩上下文。
+ *  - context 声明为 128000：二期成长计划文档未写 50k 限制（模型窗口 1M），
+ *    按 128k 声明让客户端在接近上限时压缩上下文；三期用户可调小。
  *  - output 取官方/旧插件记录值，保守声明 16384。
  */
 export const MODEL_CATALOG = {
   "hy4-flash": {
     name: "Hunyuan 4 Flash",
-    context: 50000,
+    context: DECLARED_CONTEXT,
     output: 16384,
     image: true,
     reasoning: true,
   },
   "hy4": {
     name: "Hunyuan 4",
-    context: 50000,
+    context: DECLARED_CONTEXT,
     output: 16384,
     image: true,
     reasoning: true,
   },
   "deepseek-v4.1-flash-1214": {
     name: "DeepSeek V4.1 Flash 1214",
-    context: 50000,
+    context: DECLARED_CONTEXT,
     output: 16384,
     image: true,
     reasoning: true,
