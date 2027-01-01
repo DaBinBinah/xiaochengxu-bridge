@@ -225,9 +225,81 @@ export function createBridge(cfg = {}) {
       sendJson(task.res, 502, err(502, `CloudBase via Mini Program: ${msg}`, code))
       return
     }
+    if (task.stream && task.headersSent) {
+      // 真流式：分片已逐个写出，这里只补收尾帧
+      const res = task.res
+      if (!task.doneSent) {
+        res.write(`data: ${JSON.stringify({
+          id: task.sseId, object: "chat.completion.chunk", created: task.created,
+          model: task.rawModel,
+          choices: [{ index: 0, delta: {}, finish_reason: result?.finishReason || "stop" }],
+          ...(task.usage ? { usage: task.usage } : {}),
+        })}\n\n`)
+        res.write("data: [DONE]\n\n")
+        task.doneSent = true
+      }
+      res.end()
+      return
+    }
     const completion = toCompletion(result, task.rawModel, task.stream)
     if (task.stream) writeSse(task.res, completion)
     else sendJson(task.res, 200, completion)
+  }
+
+  /** 真流式：小程序把 streamText 的原始事件逐个转发过来，这里原样改写成 OpenAI SSE。 */
+  const streamChunk = (id, data) => {
+    const task = pending.get(id)
+    if (!task || !task.stream || task.closed) return false
+    const res = task.res
+    if (!task.headersSent) {
+      res.writeHead(200, {
+        "content-type": "text/event-stream; charset=utf-8",
+        "cache-control": "no-cache",
+        "x-accel-buffering": "no",
+      })
+      task.headersSent = true
+      task.sseId = `chatcmpl-${Date.now().toString(36)}${Math.floor(Math.random() * 1e4)}`
+      task.created = Math.floor(Date.now() / 1000)
+      res.write(`data: ${JSON.stringify({
+        id: task.sseId, object: "chat.completion.chunk", created: task.created,
+        model: task.rawModel, choices: [{ index: 0, delta: { role: "assistant", content: "" }, finish_reason: null }],
+      })}\n\n`)
+    }
+    if (data === "[DONE]") {
+      if (!task.doneSent) {
+        if (!task.finishForwarded) {
+          res.write(`data: ${JSON.stringify({
+            id: task.sseId, object: "chat.completion.chunk", created: task.created,
+            model: task.rawModel,
+            choices: [{ index: 0, delta: {}, finish_reason: task.finishReason || "stop" }],
+            ...(task.usage ? { usage: task.usage } : {}),
+          })}\n\n`)
+        }
+        res.write("data: [DONE]\n\n")
+        task.doneSent = true
+      }
+      return true
+    }
+    let parsed
+    try { parsed = typeof data === "string" ? JSON.parse(data) : data } catch { parsed = null }
+    if (parsed && typeof parsed === "object" && Array.isArray(parsed.choices)) {
+      // 上游原始 OpenAI chunk：改写 id/model 后转发
+      if (parsed.usage && typeof parsed.usage === "object") task.usage = parsed.usage
+      const chunk = { ...parsed, id: task.sseId, created: task.created, model: task.rawModel }
+      const fr = chunk.choices.find(c => c && typeof c.finish_reason === "string" && c.finish_reason)
+      if (fr) { task.finishReason = fr.finish_reason; task.finishForwarded = true }
+      res.write(`data: ${JSON.stringify(chunk)}\n\n`)
+      return true
+    }
+    // 纯文本增量（兼容非 JSON 的 data）
+    const text = typeof data === "string" ? data : JSON.stringify(data ?? "")
+    if (text) {
+      res.write(`data: ${JSON.stringify({
+        id: task.sseId, object: "chat.completion.chunk", created: task.created, model: task.rawModel,
+        choices: [{ index: 0, delta: { content: text }, finish_reason: null }],
+      })}\n\n`)
+    }
+    return true
   }
 
   const server = http.createServer(async (req, res) => {
@@ -263,15 +335,34 @@ export function createBridge(cfg = {}) {
         try { body = JSON.parse(raw || "{}") } catch {}
         const task = taskQueue.shift()
         sendJson(res, 200, task
-          ? { task: { id: task.id, kind: task.kind || "chat", model: task.model, payload: task.payload }, ack: body.ack ?? true }
+          ? { task: { id: task.id, kind: task.kind || (task.stream ? "chat-stream" : "chat"), model: task.model, payload: task.payload }, ack: body.ack ?? true }
           : { task: null })
         return
       }
       if (req.method === "GET") {
         const task = taskQueue.shift()
-        sendJson(res, 200, task ? { task: { id: task.id, kind: task.kind || "chat", model: task.model, payload: task.payload } } : { task: null })
+        sendJson(res, 200, task ? { task: { id: task.id, kind: task.kind || (task.stream ? "chat-stream" : "chat"), model: task.model, payload: task.payload } } : { task: null })
         return
       }
+    }
+
+    if (p === "/bridge/chunk" && req.method === "POST") {
+      let raw = ""
+      for await (const chunk of req) raw += chunk
+      connected = true
+      lastSeen = Date.now()
+      let body
+      try { body = JSON.parse(raw) } catch {
+        sendJson(res, 400, err(400, "Invalid JSON"))
+        return
+      }
+      if (!body?.id) {
+        sendJson(res, 400, err(400, "Missing id"))
+        return
+      }
+      streamChunk(body.id, body.data)
+      sendJson(res, 200, { ok: true })
+      return
     }
 
     if (p === "/bridge/result" && req.method === "POST") {
@@ -341,6 +432,9 @@ export function createBridge(cfg = {}) {
       task.timer = timer
       task.res = res
       task.closed = false
+      task.headersSent = false
+      task.doneSent = false
+      task.usage = null
       pending.set(task.id, task)
       taskQueue.push(task)
       req.on("close", () => {
@@ -355,5 +449,5 @@ export function createBridge(cfg = {}) {
     sendJson(res, 404, err(404, `Unknown path ${p}`))
   })
 
-  return { server, options, pending, taskQueue, completeTask, requestUsage, getConnected: () => connected && Date.now() - lastSeen <= CONNECTED_FRESH_MS }
+  return { server, options, pending, taskQueue, completeTask, streamChunk, requestUsage, getConnected: () => connected && Date.now() - lastSeen <= CONNECTED_FRESH_MS }
 }

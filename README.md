@@ -85,6 +85,13 @@ curl -s http://127.0.0.1:17890/guide/status
 - 插件通过本地桥接向小程序要一次用量，结果缓存 20 秒；
 - 用量为 0 或读取失败时只显示「小程序桥接」状态，不影响聊天。
 
+## 流式输出（真流式）
+
+`stream: true` 的请求由小程序页面直接调用 `wx.cloud.extend.AI.streamText`，逐 token 把原始事件回传桥接，桥接再改写成标准 OpenAI SSE 转发给客户端，首字延迟不再等整段生成。
+
+- 工具调用：小程序把请求里的 `tools` 转成 `streamText` 的顶层 `tools.list`（`autoExecute: false`），模型返回的 `tool_calls` 分片原样转发给客户端执行；
+- 非流式请求仍走云函数 `aiProxy.generateText`（工具调用、用量查询都在云函数里）。
+
 ## 常见问题
 
 | 现象 | 原因与处理 |

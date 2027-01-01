@@ -190,3 +190,44 @@ test("usage: quota window fields from cloud function result", async () => {
   assert.equal(win.unit, "tokens")
   assert.match(win.display, /已用 3572\.9 万 \/ 剩余 9\.64 亿 \/ 总量 10\.00 亿/)
 })
+
+test("bridge: true streaming forwards chunks as they arrive", async () => {
+  const bridge = createBridge({ port: 0 })
+  await new Promise((r) => bridge.server.listen(0, "127.0.0.1", r))
+  const base = `http://127.0.0.1:${bridge.server.address().port}`
+  try {
+    const chatPromise = fetch(`${base}/v1/chat/completions`, {
+      method: "POST", headers: { "content-type": "application/json" },
+      body: JSON.stringify({ model: "hy4-flash", messages: [{ role: "user", content: "hi" }], stream: true }),
+    })
+    let task = null
+    for (let i = 0; i < 30 && !task; i++) {
+      task = (await (await fetch(`${base}/bridge/poll`)).json()).task
+      if (!task) await new Promise((r) => setTimeout(r, 10))
+    }
+    assert.equal(task.kind, "chat-stream")
+    const chunk = (data) => fetch(`${base}/bridge/chunk`, {
+      method: "POST", headers: { "content-type": "application/json" },
+      body: JSON.stringify({ id: task.id, data }),
+    })
+    await chunk(JSON.stringify({ choices: [{ index: 0, delta: { content: "你" }, finish_reason: null }] }))
+    await chunk(JSON.stringify({ choices: [{ index: 0, delta: { content: "好" }, finish_reason: null }] }))
+    await chunk(JSON.stringify({ choices: [{ index: 0, delta: {}, finish_reason: "stop" }], usage: { prompt_tokens: 1, completion_tokens: 2, total_tokens: 3 } }))
+    await chunk("[DONE]")
+    await fetch(`${base}/bridge/result`, {
+      method: "POST", headers: { "content-type": "application/json" },
+      body: JSON.stringify({ id: task.id, ok: true }),
+    })
+    const res = await chatPromise
+    const text = await res.text()
+    assert.equal(res.status, 200)
+    assert.match(res.headers.get("content-type"), /text\/event-stream/)
+    assert.ok(text.includes('"content":"你"'))
+    assert.ok(text.includes('"content":"好"'))
+    assert.ok(text.includes('"finish_reason":"stop"'))
+    assert.ok(text.includes('"usage"'))
+    assert.ok(text.trim().endsWith("data: [DONE]"))
+  } finally {
+    await new Promise((r) => bridge.server.close(r))
+  }
+})

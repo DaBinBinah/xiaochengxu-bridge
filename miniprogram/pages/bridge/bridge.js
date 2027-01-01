@@ -77,6 +77,10 @@ Page({
       return;
     }
     this.setData({ lastModel: task.model, lastLog: `处理 ${task.id} · ${task.model}` });
+    if (task.kind === "chat-stream") {
+      this.handleStream(task);
+      return;
+    }
     wx.cloud.callFunction({
       name: app.globalData.functionName,
       data: { action: "chat", payload: task.payload },
@@ -91,6 +95,71 @@ Page({
         this.postResult(task.id, { error: err.errMsg || String(err), code: "CALL_FUNCTION_FAILED" });
         this.setData({ failed: this.data.failed + 1, lastLog: `失败 ${task.id}: ${err.errMsg}` });
       },
+    });
+  },
+
+  /** 真流式：小程序直接调用 wx.cloud.extend.AI.streamText，逐块把原始事件回传桥接。 */
+  async handleStream(task) {
+    const payload = task.payload || {};
+    const started = Date.now();
+    let chunkCount = 0;
+    try {
+      const model = wx.cloud.extend.AI.createModel("cloudbase");
+      const data = {
+        model: payload.model,
+        messages: payload.messages,
+        ...(typeof payload.temperature === "number" ? { temperature: payload.temperature } : {}),
+        ...(typeof payload.top_p === "number" ? { top_p: payload.top_p } : {}),
+        ...(typeof payload.max_tokens === "number" ? { max_tokens: payload.max_tokens } : {}),
+        ...(Array.isArray(payload.tools) ? { tools: payload.tools } : {}),
+        ...(payload.tool_choice != null ? { tool_choice: payload.tool_choice } : {}),
+        ...(payload.thinking !== undefined ? { thinking: payload.thinking } : {}),
+      };
+      // 基础库 streamText 的 tools 是顶层参数（形状：{ list:[{name,description,parameters,fn}], autoExecute }），
+      // 不是放在 data 里；传 autoExecute:false 让模型只返回 tool_calls，由客户端（Magpie）执行。
+      const tools = Array.isArray(payload.tools) && payload.tools.length > 0
+        ? {
+            list: payload.tools.map((t) => {
+              const fn = t && t.function ? t.function : {};
+              return {
+                name: fn.name,
+                description: fn.description || "",
+                parameters: fn.parameters || { type: "object", properties: {} },
+                fn: async () => ({}),
+              };
+            }),
+            autoExecute: false,
+          }
+        : undefined;
+      const res = await model.streamText({ data, ...(tools ? { tools } : {}) });
+      // 只用 eventStream 迭代原始事件（onEvent 回调在本机基础库会把每个事件触发两次）
+      if (res && res.eventStream) {
+        for await (const event of res.eventStream) {
+          const d = event && event.data;
+          if (typeof d === "string" && d.length > 0) {
+            chunkCount += 1;
+            this.postChunk(task.id, d);
+          }
+          if (d === "[DONE]") break;
+        }
+      }
+      this.postChunk(task.id, "[DONE]");
+      this.postResult(task.id, { ok: true });
+      this.setData({ done: this.data.done + 1, lastLog: `完成 ${task.id}（流式 ${chunkCount} 块）` });
+    } catch (err) {
+      const msg = (err && (err.errMsg || err.message)) || String(err);
+      this.postResult(task.id, { error: msg, code: "STREAM_FAILED" });
+      this.setData({ failed: this.data.failed + 1, lastLog: `流式失败 ${task.id}: ${msg}` });
+    }
+  },
+
+  postChunk(id, data) {
+    wx.request({
+      url: `${app.globalData.bridgeUrl}/bridge/chunk`,
+      method: "POST",
+      data: { id, data },
+      timeout: 10000,
+      fail: () => {},
     });
   },
 
