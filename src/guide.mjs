@@ -15,7 +15,10 @@ import { loadState, patchState } from "./state.mjs"
 import { CONNECTED_FRESH_MS } from "./constants.mjs"
 
 const JSON_HEADERS = { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" }
-const PAGE_FILE = join(dirname(dirname(fileURLToPath(import.meta.url))), "page", "index.html")
+const ROOT_DIR = dirname(dirname(fileURLToPath(import.meta.url)))
+const UI_FILE = join(ROOT_DIR, "ui", "index.html")
+const ICON_FILE = join(ROOT_DIR, "page", "icon.png")
+const SVG_1PX = '<svg xmlns="http://www.w3.org/2000/svg" width="1" height="1"/>' 
 
 function json(res, status, body) {
   res.writeHead(status, { ...JSON_HEADERS, "access-control-allow-origin": "*" })
@@ -48,10 +51,12 @@ export function attachGuideRoutes(server, ctx) {
   server.on("request", async (req, res) => {
     const url = new URL(req.url || "/", "http://127.0.0.1")
     const p = url.pathname
+    const origin = req.headers.origin
+    const allowOrigin = origin === "null" || /^https?:\/\/(127\.0\.0\.1|localhost)(:\d+)?$/.test(String(origin || "")) ? origin : undefined
     if (p === "/" && req.method === "GET") {
       try {
-        const html = await readFile(PAGE_FILE, "utf8")
-        res.writeHead(200, { "content-type": "text/html; charset=utf-8", "cache-control": "no-store" })
+        const html = await readFile(UI_FILE, "utf8")
+        res.writeHead(200, { "content-type": "text/html; charset=utf-8", "cache-control": "no-store", "x-frame-options": "" })
         res.end(html)
       } catch {
         res.writeHead(404, { "content-type": "text/plain; charset=utf-8" })
@@ -60,10 +65,38 @@ export function attachGuideRoutes(server, ctx) {
       return
     }
     if (p === "/health" && req.method === "GET") {
-      json(res, 200, { ok: true, service: "xiaochengxu-bridge" })
+      const headers = { ...JSON_HEADERS, ...(allowOrigin ? { "access-control-allow-origin": allowOrigin, vary: "Origin" } : {}) }
+      res.writeHead(200, headers)
+      res.end(JSON.stringify({ ok: true, service: "xiaochengxu-bridge" }))
+      return
+    }
+    if (p === "/health.svg" && req.method === "GET") {
+      const headers = { "content-type": "image/svg+xml; charset=utf-8", "cache-control": "no-store", ...(allowOrigin ? { "access-control-allow-origin": allowOrigin, vary: "Origin" } : {}) }
+      res.writeHead(200, headers)
+      res.end(SVG_1PX)
+      return
+    }
+    if (p === "/icon.png" && req.method === "GET") {
+      try {
+        const buf = await readFile(ICON_FILE)
+        res.writeHead(200, { "content-type": "image/png", "cache-control": "no-store" })
+        res.end(buf)
+      } catch {
+        res.writeHead(404)
+        res.end()
+      }
       return
     }
     if (!p.startsWith("/guide/")) return original(req, res)
+    if (req.method === "OPTIONS") {
+      res.writeHead(204, {
+        "access-control-allow-origin": "*",
+        "access-control-allow-headers": "content-type",
+        "access-control-allow-methods": "GET,POST,OPTIONS",
+      })
+      res.end()
+      return
+    }
     try {
       if (p === "/guide/status" && req.method === "GET") return await guideStatus(res, ctx)
       if (p === "/guide/config" && req.method === "POST") return await guideConfig(req, res, ctx)

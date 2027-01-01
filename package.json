@@ -1,6 +1,6 @@
 {
   "name": "xiaochengxu-bridge",
-  "version": "0.1.3",
+  "version": "0.1.4",
   "description": "微信开发者工具小程序桥接插件：把小程序成长计划的免费 AI 额度接进 Magpie / OpenCode（非官方，账号风险自负）",
   "type": "module",
   "main": "./opencode.mjs",
@@ -14,7 +14,8 @@
     "miniprogram",
     "page",
     "README.md",
-    "LICENSE"
+    "LICENSE",
+    "ui"
   ],
   "keywords": [
     "magpie",
