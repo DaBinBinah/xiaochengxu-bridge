@@ -1,7 +1,7 @@
 // 常量与模型目录：xiaochengxu-bridge 的唯一事实来源。
 export const PROVIDER_ID = "xiaochengxu"
 export const PROVIDER_NAME = "Xiaochengxu Bridge"
-export const PLUGIN_VERSION = "0.1.0"
+export const PLUGIN_VERSION = "0.1.1"
 export const SERVICE = "xiaochengxu-bridge"
 
 /** 本地桥接服务端口（小程序轮询这个端口）。 */

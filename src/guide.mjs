@@ -54,6 +54,7 @@ export function attachGuideRoutes(server, ctx) {
       if (p === "/guide/envs" && req.method === "POST") return await guideEnvs(req, res, ctx)
       if (p === "/guide/deploy" && req.method === "POST") return await guideDeploy(req, res, ctx)
       if (p === "/guide/open" && req.method === "POST") return await guideOpen(res, ctx)
+      if (p === "/guide/usage" && req.method === "GET") return await guideUsage(res, ctx)
       json(res, 404, { error: "not_found" })
     } catch (e) {
       json(res, e?.status ?? 500, { error: e?.message || String(e) })
@@ -125,6 +126,19 @@ async function guideDeploy(req, res, ctx) {
   if (!r.ok) return json(res, 502, { error: r.error || r.raw.slice(-500) })
   const info = await functionInfo({ env, project: ctx.projectDir, port: ctx.idePort })
   json(res, 200, { ok: true, active: info.active })
+}
+
+async function guideUsage(res, ctx) {
+  try {
+    const state = await loadState()
+    const env = String(state.env || "").trim()
+    if (!env) return json(res, 200, { error: "还没有配置云环境" })
+    if (typeof ctx.getUsage !== "function") return json(res, 200, { error: "用量查询不可用" })
+    const value = await ctx.getUsage(env)
+    json(res, 200, value)
+  } catch (e) {
+    json(res, 200, { error: e?.message || String(e) })
+  }
 }
 
 async function guideOpen(res, ctx) {

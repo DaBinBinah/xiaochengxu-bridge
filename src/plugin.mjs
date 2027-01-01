@@ -36,6 +36,15 @@ function ensureProject() {
 
 const MAX_MODEL_OUTPUT = 16384
 
+/** 把 token 数格式化成 亿 / 万 / 整数，便于阅读。 */
+function formatTokens(n) {
+  const v = Number(n)
+  if (!Number.isFinite(v)) return "0"
+  if (v >= 1e8) return `${(v / 1e8).toFixed(2)} 亿`
+  if (v >= 1e4) return `${(v / 1e4).toFixed(1)} 万`
+  return String(Math.round(v))
+}
+
 export const WmpBridgePlugin = async (input = {}, options = {}) => {
   const magpie = input?.magpie
   const readOption = (key, fallback) => {
@@ -74,6 +83,7 @@ export const WmpBridgePlugin = async (input = {}, options = {}) => {
       idePort: readIdePort(),
       version: PLUGIN_VERSION,
       models: ALLOWED_MODELS,
+      getUsage: (env) => bridge.requestUsage(env),
     })
     bridgePort = port
     currentBridge = bridge
@@ -188,16 +198,39 @@ export const WmpBridgePlugin = async (input = {}, options = {}) => {
           const auth = await getAuth().catch(() => undefined)
           if (!auth) return { error: "还没有登录", signIn: "kept", windows: [] }
           await ensureBridge()
-          const res = await fetch(`http://127.0.0.1:${readPort()}/bridge/status`, { signal: AbortSignal.timeout(3000) })
-          const status = await res.json()
-          return {
-            windows: [{
-              name: "小程序桥接",
-              display: status.connected
-                ? `已连接 · 队列 ${status.queue} · 等待 ${status.pending}`
-                : "未连接 · 请打开微信开发者工具并运行小程序模板",
-            }],
+          const port = readPort()
+          const statusRes = await fetch(`http://127.0.0.1:${port}/bridge/status`, { signal: AbortSignal.timeout(3000) })
+          const status = await statusRes.json()
+          const bridgeWindow = {
+            name: "小程序桥接",
+            display: status.connected
+              ? `已连接 · 队列 ${status.queue} · 等待 ${status.pending}`
+              : "未连接 · 请打开微信开发者工具并运行小程序模板",
           }
+          // 成长计划 Token 额度（已用 / 未用 / 总量）
+          let quota = null
+          if (status.connected) {
+            try {
+              // 经本地 HTTP 查询，这样无论桥接在哪个插件进程里都能拿到用量
+              const usageRes = await fetch(`http://127.0.0.1:${port}/guide/usage`, { signal: AbortSignal.timeout(15000) })
+              const usage = await usageRes.json()
+              if (usage && !usage.error && Number.isFinite(Number(usage.total)) && Number(usage.total) > 0) {
+                const total = Number(usage.total)
+                const used = Math.max(0, Math.min(total, Number(usage.used) || 0))
+                const left = Math.max(0, total - used)
+                const pct = total > 0 ? Math.min(100, (used / total) * 100) : 0
+                quota = {
+                  name: "成长计划 Token",
+                  used: pct,
+                  amount: used,
+                  limit: total,
+                  unit: "tokens",
+                  display: `已用 ${formatTokens(used)} / 剩余 ${formatTokens(left)} / 总量 ${formatTokens(total)}`,
+                }
+              }
+            } catch {}
+          }
+          return { windows: quota ? [quota, bridgeWindow] : [bridgeWindow] }
         } catch (e) {
           return { error: e?.message || "读取桥接状态失败", signIn: "kept", windows: [] }
         }

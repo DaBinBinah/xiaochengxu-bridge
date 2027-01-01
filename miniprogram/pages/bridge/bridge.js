@@ -62,6 +62,20 @@ Page({
   },
 
   handleTask(task) {
+    if (task.kind === "usage") {
+      wx.cloud.callFunction({
+        name: app.globalData.functionName,
+        data: task.payload,
+        config: { env: app.globalData.env },
+        success: (res) => {
+          this.postResult(task.id, res.result || {});
+        },
+        fail: (err) => {
+          this.postResult(task.id, { error: err.errMsg || String(err), code: "CALL_FUNCTION_FAILED" });
+        },
+      });
+      return;
+    }
     this.setData({ lastModel: task.model, lastLog: `处理 ${task.id} · ${task.model}` });
     wx.cloud.callFunction({
       name: app.globalData.functionName,

@@ -138,10 +138,41 @@ export function createBridge(cfg = {}) {
     requestTimeoutMs: cfg.requestTimeoutMs ?? DEFAULT_REQUEST_TIMEOUT_MS,
   }
   const pending = new Map()
+  const pendingUsage = new Map()
   const taskQueue = []
   let connected = false
   let lastSeen = 0
   let seq = 0
+  let usageCache = null
+  const USAGE_CACHE_MS = 20000
+
+  /** 让小程序调用云函数的 usage 分支，返回成长计划 Token 用量（带 20 秒缓存）。 */
+  const requestUsage = (env, timeoutMs = 15000) => {
+    if (!connected || Date.now() - lastSeen > CONNECTED_FRESH_MS) {
+      return Promise.reject(Object.assign(new Error("小程序未连接，无法查询用量"), { code: "BRIDGE_OFFLINE" }))
+    }
+    if (usageCache && Date.now() - usageCache.at < USAGE_CACHE_MS) return Promise.resolve(usageCache.value)
+    return new Promise((resolve, reject) => {
+      const id = `u${++seq}_${Date.now().toString(36)}`
+      const task = { id, kind: "usage", createdAt: Date.now(), payload: { action: "usage", env: env || "" } }
+      const timer = setTimeout(() => {
+        pendingUsage.delete(id)
+        reject(Object.assign(new Error("查询用量超时"), { code: "USAGE_TIMEOUT" }))
+      }, timeoutMs)
+      pendingUsage.set(id, {
+        resolve: (value) => {
+          clearTimeout(timer)
+          if (value && !value.error) usageCache = { at: Date.now(), value }
+          resolve(value)
+        },
+        reject: (e) => {
+          clearTimeout(timer)
+          reject(e)
+        },
+      })
+      taskQueue.push(task)
+    })
+  }
 
   const makeTask = (body, model, rawModel) => ({
     id: `t${++seq}_${Date.now().toString(36)}`,
@@ -176,6 +207,12 @@ export function createBridge(cfg = {}) {
   }
 
   const completeTask = (id, result) => {
+    const usage = pendingUsage.get(id)
+    if (usage) {
+      pendingUsage.delete(id)
+      usage.resolve(result)
+      return
+    }
     const task = pending.get(id)
     if (!task) return
     pending.delete(id)
@@ -226,13 +263,13 @@ export function createBridge(cfg = {}) {
         try { body = JSON.parse(raw || "{}") } catch {}
         const task = taskQueue.shift()
         sendJson(res, 200, task
-          ? { task: { id: task.id, model: task.model, payload: task.payload }, ack: body.ack ?? true }
+          ? { task: { id: task.id, kind: task.kind || "chat", model: task.model, payload: task.payload }, ack: body.ack ?? true }
           : { task: null })
         return
       }
       if (req.method === "GET") {
         const task = taskQueue.shift()
-        sendJson(res, 200, task ? { task: { id: task.id, model: task.model, payload: task.payload } } : { task: null })
+        sendJson(res, 200, task ? { task: { id: task.id, kind: task.kind || "chat", model: task.model, payload: task.payload } } : { task: null })
         return
       }
     }
@@ -318,5 +355,5 @@ export function createBridge(cfg = {}) {
     sendJson(res, 404, err(404, `Unknown path ${p}`))
   })
 
-  return { server, options, pending, taskQueue, completeTask, getConnected: () => connected && Date.now() - lastSeen <= CONNECTED_FRESH_MS }
+  return { server, options, pending, taskQueue, completeTask, requestUsage, getConnected: () => connected && Date.now() - lastSeen <= CONNECTED_FRESH_MS }
 }

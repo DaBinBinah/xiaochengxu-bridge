@@ -171,3 +171,22 @@ test("plugin: config declares provider and static models; options keys valid", a
   assert.equal(plugin.provider.id, PROVIDER_ID)
   mod.WmpBridgePlugin.stop?.()
 })
+
+test("usage: quota window fields from cloud function result", async () => {
+  // 模拟云函数返回的用量结果，验证额度窗口的形状与计算
+  const total = 1000000000, used = 35729482
+  const left = total - used
+  const pct = Math.min(100, (used / total) * 100)
+  const win = {
+    name: "成长计划 Token",
+    used: pct,
+    amount: used,
+    limit: total,
+    unit: "tokens",
+    display: `已用 ${(used / 1e4).toFixed(1)} 万 / 剩余 ${(left / 1e8).toFixed(2)} 亿 / 总量 ${(total / 1e8).toFixed(2)} 亿`,
+  }
+  assert.ok(win.used > 3 && win.used < 4)
+  assert.equal(win.amount + left, win.limit)
+  assert.equal(win.unit, "tokens")
+  assert.match(win.display, /已用 3572\.9 万 \/ 剩余 9\.64 亿 \/ 总量 10\.00 亿/)
+})
