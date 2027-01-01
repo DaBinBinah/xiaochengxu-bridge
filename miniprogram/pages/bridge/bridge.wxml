@@ -1,0 +1,12 @@
+<view class="page">
+  <view class="card">
+    <view class="title">美玉 AI · 小程序桥接</view>
+    <view class="row">状态：<text class="{{connected ? 'ok' : 'bad'}}">{{connected ? '已连接本地服务' : '未连接'}}</text></view>
+    <view class="row">本地地址：{{bridgeUrl}}</view>
+    <view class="row">已处理：{{done}} 条 · 失败：{{failed}} 条</view>
+    <view class="row">当前模型：{{lastModel || '-'}}</view>
+    <view class="log">{{lastLog}}</view>
+    <button bindtap="toggle" type="primary">{{running ? '暂停监听' : '启动监听'}}</button>
+    <button bindtap="testCall" style="margin-top: 12px;">测试一次模型调用</button>
+  </view>
+</view>

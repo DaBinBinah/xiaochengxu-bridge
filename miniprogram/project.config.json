@@ -1,0 +1,27 @@
+{
+  "description": "美玉 AI 小程序桥接端",
+  "packOptions": {
+    "ignore": [],
+    "include": []
+  },
+  "setting": {
+    "urlCheck": false,
+    "es6": true,
+    "enhance": true,
+    "postcss": true,
+    "minified": true,
+    "compileHotReLoad": true,
+    "babelSetting": {
+      "ignore": [],
+      "disablePlugins": [],
+      "outputPath": ""
+    },
+    "minifyWXML": true
+  },
+  "compileType": "miniprogram",
+  "libVersion": "3.15.1",
+  "appid": "wx71d1a6bb601b41db",
+  "projectname": "亲子艺术家庭艺术",
+  "cloudfunctionRoot": "cloudfunctions/",
+  "condition": {}
+}

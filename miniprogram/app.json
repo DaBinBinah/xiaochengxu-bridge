@@ -1,0 +1,10 @@
+{
+  "pages": ["pages/bridge/bridge"],
+  "window": {
+    "navigationBarTitleText": "美玉 AI 桥接",
+    "navigationBarBackgroundColor": "#ffffff",
+    "navigationBarTextStyle": "black"
+  },
+  "libVersion": "3.15.1",
+  "style": "v2"
+}
